@@ -33,21 +33,39 @@ func Upgrade(args []string) error {
 		return nil
 	}
 
-	if err := shell.Sudo("pkcon", "refresh"); err != nil {
-		return fmt.Errorf("updating packages: %s", err)
+	// pkcon seems to have vanished from Ubuntu. What fun. Well, apt it is.
+	//if err := shell.Sudo("pkcon", "refresh"); err != nil {
+	//	return fmt.Errorf("updating packages: %s", err)
+	//}
+	//
+	//if err := shell.Sudo("pkcon", "get-updates"); err != nil {
+	//	return nil
+	//}
+	//
+	//if err := shell.Sudo("pkcon", "update", "-y", "--autoremove", "--allow-downgrade"); err != nil {
+	//	var e *exec.ExitError
+	//	errors.As(err, &e)
+	//	if e.ExitCode() == 5 { // No updates
+	//		return nil
+	//	}
+	//	return fmt.Errorf("updating packages: %s", err)
+	//}
+
+	if err := shell.Sudo("apt-get", "update"); err != nil {
+		return fmt.Errorf("fetching repos: %s", err)
 	}
 
-	if err := shell.Sudo("pkcon", "get-updates"); err != nil {
-		return nil
-	}
-
-	if err := shell.Sudo("pkcon", "update", "-y", "--autoremove", "--allow-downgrade"); err != nil {
+	if err := shell.Sudo("apt-get", "upgrade", "-y"); err != nil {
 		var e *exec.ExitError
 		errors.As(err, &e)
 		if e.ExitCode() == 5 { // No updates
 			return nil
 		}
 		return fmt.Errorf("updating packages: %s", err)
+	}
+
+	if err := shell.Sudo("apt-get", "autoremove", "-y"); err != nil {
+		return nil
 	}
 
 	return nil

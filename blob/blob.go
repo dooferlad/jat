@@ -88,19 +88,23 @@ func fillDefaults(config *Config) {
 // BinaryPackage describes how a downloadable package or other binary can be downloaded,
 // version checked and installed
 type BinaryPackage struct {
-	URL               string
-	Name              string
-	Selector          string
-	Regexp            string
-	PackageType       string   `mapstructure:"package_type"`
-	DownloadURL       string   `mapstructure:"download_url"`
-	VersionCommand    []string `mapstructure:"version_command"`
-	VersionRegex      string   `mapstructure:"version_regex"`
-	InstallPreCommand string   `mapstructure:"install_pre_command"`
-	InstallCommands   []string `mapstructure:"install_commands"`
-	VersionURL        string   `mapstructure:"version_url"`
-	VersionURLRegex   string   `mapstructure:"version_url_regex"`
-	GithubRepo        string   `mapstructure:"github"`
+	URL                     string
+	Name                    string
+	Selector                string
+	Regexp                  string
+	PackageType             string   `mapstructure:"package_type"`
+	DownloadURL             string   `mapstructure:"download_url"`
+	VersionCommand          []string `mapstructure:"version_command"`
+	IgnoreVersionReturnCode bool     `mapstructure:"ignore_version_return_code"`
+	VersionRegex            string   `mapstructure:"version_regex"`
+	InstallPreCommand       string   `mapstructure:"install_pre_command"`
+	InstallCommands         []string `mapstructure:"install_commands"`
+	VersionURL              string   `mapstructure:"version_url"`
+	VersionURLRegex         string   `mapstructure:"version_url_regex"`
+	VersionRSSFeed          string   `mapstructure:"version_rss_feed"`
+	GithubRepo              string   `mapstructure:"github"`
+	SkipDownload            bool     `mapstructure:"skip_download"`
+	UpgradeCommands         []string `mapstructure:"upgrade_commands"`
 }
 
 type Config struct {
@@ -113,6 +117,7 @@ type Meta struct {
 	DownloadedFile string
 	Name           string
 	TempDir        string
+	Installed      bool
 }
 
 func checkAndUpdateBinary(name string, info BinaryPackage) error {
@@ -153,6 +158,9 @@ func checkAndUpdateBinary(name string, info BinaryPackage) error {
 	if newDownloadURL != "" {
 		downloadURL = newDownloadURL
 	}
+
+	// Mark tool as installed since we have found a local version
+	m.Installed = true
 
 	if !versionMatch(remoteVersion, version) {
 		fmt.Printf("%s needs updating: %s (local: %s, remote: %s)\n", info.Name, downloadURL, version, remoteVersion)
@@ -230,7 +238,7 @@ func getLocalVersion(info BinaryPackage) (string, error) {
 		return "", err
 	}
 
-	if out, err := shell.Capture(info.Name, info.VersionCommand...); err != nil {
+	if out, err := shell.Capture(info.Name, info.VersionCommand...); err != nil && info.IgnoreVersionReturnCode == false {
 		return "", errors.Wrapf(err, "Unable to find version of %s (%s)", info.Name, string(out))
 	} else {
 		const ansi = "[\u001B\u009B][[\\]()#;?]*(?:(?:(?:[a-zA-Z\\d]*(?:;[a-zA-Z\\d]*)*)?\u0007)|(?:(?:\\d{1,4}(?:;\\d{0,4})*)?[\\dA-PRZcf-ntqry=><~]))"
@@ -246,7 +254,7 @@ func getLocalVersion(info BinaryPackage) (string, error) {
 		if len(v) >= 2 {
 			version = string(v[1])
 		} else {
-			return "", fmt.Errorf("unable to parse version of %s using %s:\n%s", info.Name, versionRegex, string(out))
+			return "", fmt.Errorf("unable to parse version of \n---\n%s\n---\n using %s:\n%s", info.Name, versionRegex, string(out))
 		}
 	}
 
@@ -318,6 +326,11 @@ func checkVersionURL(m *Meta, info BinaryPackage) (string, string, error) {
 				}
 
 				logrus.Debug(">>", info.GithubRepo, remoteVersion, downloadURL)
+
+				if info.SkipDownload {
+					downloadURL = "skipping direct download"
+				}
+
 				if info.DownloadURL != "" {
 					// We have a version - job done
 					break
@@ -342,6 +355,10 @@ func checkVersionURL(m *Meta, info BinaryPackage) (string, string, error) {
 						// If there is a DownloadURL specified, we probably won't find a binary to download on the GitHub
 						// page. Just look for the presence of anything.
 						if info.DownloadURL == "" {
+							if !(strings.Contains(fileName, "amd64") || strings.Contains(fileName, "x86_64")) || strings.Contains(fileName, "musl") {
+								continue
+							}
+
 							if extension == "deb" {
 								if info.PackageType == "deb" {
 									downloadURL = *a.BrowserDownloadURL
@@ -358,11 +375,9 @@ func checkVersionURL(m *Meta, info BinaryPackage) (string, string, error) {
 								continue
 							}
 
-							if strings.Contains(fileName, "amd64") || strings.Contains(fileName, "x86_64") {
-								if extension == "gz" || extension == "zip" || extension == "bz" || extension == "" || extension == "xz" || extension == "bz2" {
-									downloadURL = *a.BrowserDownloadURL
-									break
-								}
+							if extension == "gz" || extension == "zip" || extension == "bz" || extension == "" || extension == "xz" || extension == "bz2" {
+								downloadURL = *a.BrowserDownloadURL
+								break
 							}
 						}
 					}
@@ -416,8 +431,10 @@ func installBlob(info BinaryPackage, m Meta, downloadURL string) error {
 
 	m.TempDir = dir
 	m.DownloadedFile = filepath.Join(dir, m.Name)
-	if err := utils.DownloadFile(downloadURL, m.DownloadedFile); err != nil {
-		return err
+	if info.SkipDownload == false {
+		if err := utils.DownloadFile(downloadURL, m.DownloadedFile); err != nil {
+			return err
+		}
 	}
 
 	if info.PackageType == "deb" {
@@ -458,9 +475,17 @@ func installBlob(info BinaryPackage, m Meta, downloadURL string) error {
 		info.InstallCommands = append(info.InstallCommands, "chmod +x {{ .HomeBinPath }}/{{ .Name }}")
 	}
 
-	for _, c := range info.InstallCommands {
-		if err := executeTemplate(c, m); err != nil {
-			return err
+	if m.Installed && len(info.UpgradeCommands) > 0 {
+		for _, c := range info.UpgradeCommands {
+			if err := executeTemplate(c, m); err != nil {
+				return err
+			}
+		}
+	} else {
+		for _, c := range info.InstallCommands {
+			if err := executeTemplate(c, m); err != nil {
+				return err
+			}
 		}
 	}
 
