@@ -205,6 +205,34 @@ func VersionFromURL(url string, selector string, regexstring string, name string
 	return remoteVersion, downloadURL, nil
 }
 
+// VersionFromURLHead makes a HEAD request to see what the location header contains and parses that for a version
+func VersionFromURLHead(url string, regexstring string, name string) (string, error) {
+	client := &http.Client{}
+
+	resp, err := client.Head(url)
+	if err != nil {
+		return "", err
+	}
+
+	defer resp.Body.Close()
+
+	if resp.StatusCode >= 400 {
+		return "", fmt.Errorf("unable to check version of %s: %s", name, resp.Status)
+	}
+
+	re, err := regexp.Compile(regexstring)
+	if err != nil {
+		return "", err
+	}
+
+	matches := re.FindSubmatch([]byte(resp.Request.URL.Path))
+	if len(matches) > 0 && len(matches[1]) > 0 {
+		return string(matches[1]), nil
+	}
+
+	return "", VersionError{name}
+}
+
 func VersionMatch(remote, local string) bool {
 	remote = strings.TrimLeft(remote, "vV")
 	local = strings.TrimLeft(local, "vV")

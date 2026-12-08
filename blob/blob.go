@@ -101,7 +101,7 @@ type BinaryPackage struct {
 	InstallCommands         []string `mapstructure:"install_commands"`
 	VersionURL              string   `mapstructure:"version_url"`
 	VersionURLRegex         string   `mapstructure:"version_url_regex"`
-	VersionRSSFeed          string   `mapstructure:"version_rss_feed"`
+	VersionFromURLHead      bool     `mapstructure:"version_from_url_head"`
 	GithubRepo              string   `mapstructure:"github"`
 	SkipDownload            bool     `mapstructure:"skip_download"`
 	UpgradeCommands         []string `mapstructure:"upgrade_commands"`
@@ -149,7 +149,7 @@ func checkAndUpdateBinary(name string, info BinaryPackage) error {
 		return nil
 	}
 
-	remoteVersion, newDownloadURL, err := checkVersionURL(&m, info)
+	remoteVersion, newDownloadURL, err := checkRemoteVersion(&m, info)
 	m.Version = remoteVersion
 	if err != nil {
 		return err
@@ -200,7 +200,7 @@ func installBinary(name string, info BinaryPackage) error {
 		return fmt.Errorf("%s is already installed", name)
 	}
 
-	remoteVersion, newDownloadURL, err := checkVersionURL(&m, info)
+	remoteVersion, newDownloadURL, err := checkRemoteVersion(&m, info)
 	m.Version = remoteVersion
 	if err != nil {
 		return err
@@ -261,8 +261,8 @@ func getLocalVersion(info BinaryPackage) (string, error) {
 	return version, nil
 }
 
-// checkVersionURL fetches info.VersionURL and translates it into a remote version and download URL
-func checkVersionURL(m *Meta, info BinaryPackage) (string, string, error) {
+// checkRemoteVersion fetches info.VersionURL and translates it into a remote version and download URL
+func checkRemoteVersion(m *Meta, info BinaryPackage) (string, string, error) {
 	var remoteVersion, downloadURL string
 
 	if info.VersionURL != "" {
@@ -390,7 +390,15 @@ func checkVersionURL(m *Meta, info BinaryPackage) (string, string, error) {
 		}
 
 		logrus.Debug("From Github:", remoteVersion, downloadURL)
-	} else if downloadURL == "" {
+
+	} else if info.VersionFromURLHead {
+		var err error
+		remoteVersion, err = utils.VersionFromURLHead(info.URL, info.VersionURLRegex, info.Name)
+		downloadURL = info.URL
+		if err != nil {
+			return "", "", err
+		}
+	} else {
 		var err error
 		remoteVersion, downloadURL, err = utils.VersionFromURL(info.URL, info.Selector, info.Regexp, info.Name, info.DownloadURL)
 		if err != nil {
